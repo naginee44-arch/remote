@@ -184,37 +184,62 @@ export function RemoteSessionView({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Binary JPEG frame renderer
+  // Binary JPEG frame renderer (latest-frame-wins queue + rAF for silky smooth playback)
   useEffect(() => {
-    let busy = false;
-    registerFrameHandler((buf: ArrayBuffer) => {
-      statsRef.current.frames += 1;
-      statsRef.current.bytes += buf.byteLength;
-      if (busy) return;
-      busy = true;
+    let decoding = false;
+    let pendingBuf: ArrayBuffer | null = null;
+    let unmounted = false;
+
+    function processNext() {
+      if (unmounted || decoding || !pendingBuf) return;
+      const buf = pendingBuf;
+      pendingBuf = null;
+      decoding = true;
 
       const blob = new Blob([buf.slice(1)], { type: "image/jpeg" });
       createImageBitmap(blob)
         .then((bitmap) => {
-          const canvas = canvasRef.current;
-          if (canvas) {
-            if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-              canvas.width = bitmap.width;
-              canvas.height = bitmap.height;
-              setFrameRes({ w: bitmap.width, h: bitmap.height });
-            }
-            const ctx = canvas.getContext("2d");
-            ctx?.drawImage(bitmap, 0, 0);
+          if (unmounted) {
+            bitmap.close();
+            return;
           }
-          bitmap.close();
+          requestAnimationFrame(() => {
+            const canvas = canvasRef.current;
+            if (canvas) {
+              if (
+                canvas.width !== bitmap.width ||
+                canvas.height !== bitmap.height
+              ) {
+                canvas.width = bitmap.width;
+                canvas.height = bitmap.height;
+                setFrameRes({ w: bitmap.width, h: bitmap.height });
+              }
+              const ctx = canvas.getContext("2d");
+              ctx?.drawImage(bitmap, 0, 0);
+            }
+            bitmap.close();
+            decoding = false;
+            if (pendingBuf) processNext();
+          });
         })
-        .catch(() => { })
-        .finally(() => {
-          busy = false;
+        .catch(() => {
+          decoding = false;
+          if (pendingBuf) processNext();
         });
+    }
+
+    registerFrameHandler((buf: ArrayBuffer) => {
+      statsRef.current.frames += 1;
+      statsRef.current.bytes += buf.byteLength;
+      pendingBuf = buf;
+      processNext();
     });
 
-    return () => registerFrameHandler(null);
+    return () => {
+      unmounted = true;
+      pendingBuf = null;
+      registerFrameHandler(null);
+    };
   }, [registerFrameHandler]);
 
   function handleQualityChange(next: QualityMode) {
@@ -372,7 +397,7 @@ export function RemoteSessionView({
     }
 
     const now = performance.now();
-    if (now - lastMoveSentRef.current < 33) return;
+    if (now - lastMoveSentRef.current < 20) return;
     lastMoveSentRef.current = now;
     const { x, y } = getNormalizedCoords(e);
     sendInput({ type: "mouse_move", x, y });

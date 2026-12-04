@@ -581,7 +581,7 @@ function handleAgentConnection(ws: WebSocket, deviceId: string, remoteAddr: stri
       for (const viewer of agentConn.viewers) {
         if (
           viewer.ws.readyState === WebSocket.OPEN &&
-          viewer.ws.bufferedAmount < 2 * 1024 * 1024
+          viewer.ws.bufferedAmount < 180 * 1024
         ) {
           viewer.ws.send(data, { binary: true });
         }
