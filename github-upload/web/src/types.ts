@@ -17,6 +17,7 @@ export interface Device {
   hasClientPassword?: boolean;
   screenWidth: number;
   screenHeight: number;
+  displayCount?: number;
   activeViewers: number;
 }
 

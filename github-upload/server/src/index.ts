@@ -63,6 +63,7 @@ interface AgentConnection {
   quality: QualityMode;
   screenWidth: number;
   screenHeight: number;
+  displayCount: number;
   viewers: Set<AdminConnection>;
 }
 
@@ -108,6 +109,7 @@ function enrichDevice(device: ReturnType<typeof listDevices>[number]) {
     hasClientPassword: Boolean(device.client_password_hash),
     screenWidth: conn?.screenWidth ?? 0,
     screenHeight: conn?.screenHeight ?? 0,
+    displayCount: conn?.displayCount ?? 1,
     activeViewers: conn?.viewers.size ?? 0,
   };
 }
@@ -550,6 +552,7 @@ function handleAgentConnection(ws: WebSocket, deviceId: string, remoteAddr: stri
     quality: savedQuality,
     screenWidth: 0,
     screenHeight: 0,
+    displayCount: 1,
     viewers: existing ? existing.viewers : new Set(),
   };
 
@@ -591,6 +594,9 @@ function handleAgentConnection(ws: WebSocket, deviceId: string, remoteAddr: stri
       if (msg.type === "heartbeat") {
         if (typeof msg.screenWidth === "number") agentConn.screenWidth = msg.screenWidth;
         if (typeof msg.screenHeight === "number") agentConn.screenHeight = msg.screenHeight;
+        if (typeof msg.displayCount === "number" && msg.displayCount >= 1) {
+          agentConn.displayCount = msg.displayCount;
+        }
         updateDeviceHeartbeat(deviceId, msg.ip || ip, msg.osInfo);
         const updated = getDeviceById(deviceId);
         if (updated) {

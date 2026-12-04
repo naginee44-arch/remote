@@ -64,6 +64,7 @@ export function RemoteSessionView({
   const [quality, setQuality] = useState<QualityMode>(
     device.quality || "balanced"
   );
+  const [activeDisplay, setActiveDisplay] = useState(0);
   const [showChat, setShowChat] = useState(true);
   const [chatInput, setChatInput] = useState("");
   const [fps, setFps] = useState(0);
@@ -663,8 +664,30 @@ export function RemoteSessionView({
           </div>
         </div>
 
-        {/* Quality / Low-Bandwidth Selector + Tools */}
+        {/* Quality / Low-Bandwidth Selector + Multi-Monitor + Tools */}
         <div className="flex items-center gap-2">
+          {(device.displayCount || 1) > 1 && (
+            <div className="flex items-center rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+              {Array.from({ length: device.displayCount || 1 }, (_, i) => (
+                <button
+                  key={i}
+                  onClick={() => {
+                    setActiveDisplay(i);
+                    sendInput({ type: "set_display", display: i });
+                    showToast(`สลับไปหน้าจอ ${i + 1}`);
+                  }}
+                  className={`px-2 py-1 rounded-md text-xs font-semibold transition cursor-pointer ${
+                    activeDisplay === i
+                      ? "bg-sky-600 text-white"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  จอ {i + 1}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="flex items-center rounded-lg border border-slate-700 bg-slate-950 p-0.5">
             <Gauge className="w-4 h-4 text-slate-400 ml-2 mr-1 hidden md:block" />
             {(["high", "balanced", "low_bandwidth"] as QualityMode[]).map((m) => (
