@@ -30,6 +30,9 @@ interface RemoteSessionViewProps {
   registerRTCHandler: (
     fn: ((deviceId: string, signal: Record<string, unknown>) => void) | null
   ) => void;
+  registerPasswordRequiredHandler: (
+    fn: ((deviceId: string, error: string) => void) | null
+  ) => void;
 }
 
 const QUALITY_LABELS: Record<QualityMode, { label: string; desc: string }> = {
@@ -46,6 +49,7 @@ export function RemoteSessionView({
   onBack,
   registerFrameHandler,
   registerRTCHandler,
+  registerPasswordRequiredHandler,
 }: RemoteSessionViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -82,6 +86,11 @@ export function RemoteSessionView({
   const [bannerText, setBannerText] = useState("");
   const [bannerColor, setBannerColor] = useState("#facc15");
   const [bannerDuration, setBannerDuration] = useState(10);
+  const [needsClientPassword, setNeedsClientPassword] = useState(
+    Boolean(device.hasClientPassword)
+  );
+  const [clientPwdInput, setClientPwdInput] = useState("");
+  const [clientPwdError, setClientPwdError] = useState("");
   const drawingStrokeRef = useRef<{ x: number; y: number }[] | null>(null);
   const [toast, setToast] = useState("");
 
@@ -116,16 +125,45 @@ export function RemoteSessionView({
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [chatMessages, showChat]);
 
-  // Subscribe to device stream
+  // Listen for server device_password_required rejections
   useEffect(() => {
+    registerPasswordRequiredHandler((devId, err) => {
+      if (devId !== device.id) return;
+      setNeedsClientPassword(true);
+      setClientPwdError(err);
+    });
+    return () => registerPasswordRequiredHandler(null);
+  }, [device.id, registerPasswordRequiredHandler]);
+
+  function submitClientPassword(e: FormEvent) {
+    e.preventDefault();
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    setClientPwdError("");
+    setNeedsClientPassword(false);
     ws.send(
       JSON.stringify({
         type: "subscribe",
         deviceId: device.id,
         quality,
+        devicePassword: clientPwdInput,
       })
     );
+  }
+
+  // Subscribe to device stream
+  useEffect(() => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (device.hasClientPassword) {
+      setNeedsClientPassword(true);
+    } else {
+      ws.send(
+        JSON.stringify({
+          type: "subscribe",
+          deviceId: device.id,
+          quality,
+        })
+      );
+    }
 
     return () => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -997,6 +1035,42 @@ export function RemoteSessionView({
 
         {/* Remote Screen Area */}
         <div className="flex-1 bg-black flex items-center justify-center relative overflow-hidden p-2">
+          {needsClientPassword && (
+            <div className="absolute inset-0 z-40 bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4">
+              <form
+                onSubmit={submitClientPassword}
+                className="w-full max-w-sm rounded-2xl border border-amber-500/40 bg-slate-900 p-6 shadow-2xl space-y-4 text-center"
+              >
+                <div className="text-3xl">🔒</div>
+                <h3 className="text-base font-bold text-white">
+                  เครื่องนี้ล็อกด้วยรหัสผ่านส่วนตัว
+                </h3>
+                <p className="text-xs text-slate-400">
+                  กรุณากรอกรหัสผ่านที่เครื่องลูกตั้งไว้เพื่อเข้าควบคุมหน้าจอ
+                </p>
+                {clientPwdError && (
+                  <div className="text-xs text-red-300 bg-red-500/15 border border-red-500/40 rounded-lg px-3 py-2">
+                    {clientPwdError}
+                  </div>
+                )}
+                <input
+                  type="password"
+                  autoFocus
+                  required
+                  value={clientPwdInput}
+                  onChange={(e) => setClientPwdInput(e.target.value)}
+                  placeholder="กรอกรหัสผ่านของเครื่องลูก"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-amber-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-amber-500 hover:bg-amber-400 py-2.5 text-sm font-bold text-slate-950 cursor-pointer"
+                >
+                  ปลดล็อกและเข้าควบคุม
+                </button>
+              </form>
+            </div>
+          )}
           {!device.online ? (
             <div className="text-center text-slate-400">
               <Wifi className="w-10 h-10 mx-auto mb-2 text-slate-600" />

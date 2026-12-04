@@ -28,6 +28,8 @@ db.exec(`
     os_info TEXT NOT NULL DEFAULT 'Windows',
     ip_address TEXT NOT NULL DEFAULT '',
     quality TEXT NOT NULL DEFAULT 'balanced',
+    allow_client_password INTEGER NOT NULL DEFAULT 0,
+    client_password_hash TEXT NOT NULL DEFAULT '',
     device_token TEXT UNIQUE NOT NULL,
     created_at TEXT NOT NULL,
     last_seen TEXT NOT NULL
@@ -69,6 +71,8 @@ for (const col of [
   "ALTER TABLE devices ADD COLUMN employee_name TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE devices ADD COLUMN employee_code TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE devices ADD COLUMN quality TEXT NOT NULL DEFAULT 'balanced'",
+  "ALTER TABLE devices ADD COLUMN allow_client_password INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE devices ADD COLUMN client_password_hash TEXT NOT NULL DEFAULT ''",
 ]) {
   try {
     db.exec(col);
@@ -116,6 +120,8 @@ export interface DeviceRow {
   os_info: string;
   ip_address: string;
   quality: string;
+  allow_client_password: number;
+  client_password_hash: string;
   device_token: string;
   created_at: string;
   last_seen: string;
@@ -253,6 +259,28 @@ export function updateDeviceMeta(
 
 export function updateDeviceQuality(id: string, quality: string): DeviceRow | undefined {
   db.prepare("UPDATE devices SET quality = ? WHERE id = ?").run(quality, id);
+  return getDeviceById(id);
+}
+
+export function updateDeviceAllowClientPassword(
+  id: string,
+  allow: boolean
+): DeviceRow | undefined {
+  db.prepare("UPDATE devices SET allow_client_password = ? WHERE id = ?").run(
+    allow ? 1 : 0,
+    id
+  );
+  return getDeviceById(id);
+}
+
+export function updateDeviceClientPasswordHash(
+  id: string,
+  hash: string
+): DeviceRow | undefined {
+  db.prepare("UPDATE devices SET client_password_hash = ? WHERE id = ?").run(
+    hash,
+    id
+  );
   return getDeviceById(id);
 }
 

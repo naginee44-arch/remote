@@ -13,6 +13,8 @@ export interface Device {
   lastSeen: string;
   online: boolean;
   quality: QualityMode;
+  allowClientPassword?: boolean;
+  hasClientPassword?: boolean;
   screenWidth: number;
   screenHeight: number;
   activeViewers: number;

@@ -27,18 +27,22 @@ import {
   listRecentDeployments,
   setSetting,
   updateDeploymentStatus,
+  updateDeviceAllowClientPassword,
+  updateDeviceClientPasswordHash,
   updateDeviceEmployee,
   updateDeviceHeartbeat,
   updateDeviceMeta,
   updateDeviceQuality,
 } from "./db.js";
 import {
+  hashPassword,
   isSetupRequired,
   requireAdminAuth,
   setAdminPassword,
   signAdminToken,
   verifyAdminPassword,
   verifyAdminToken,
+  verifyPassword,
 } from "./auth.js";
 
 ensureDefaults();
@@ -100,6 +104,8 @@ function enrichDevice(device: ReturnType<typeof listDevices>[number]) {
     lastSeen: device.last_seen,
     online: Boolean(conn),
     quality: (conn?.quality ?? device.quality ?? "balanced") as QualityMode,
+    allowClientPassword: Boolean(device.allow_client_password),
+    hasClientPassword: Boolean(device.client_password_hash),
     screenWidth: conn?.screenWidth ?? 0,
     screenHeight: conn?.screenHeight ?? 0,
     activeViewers: conn?.viewers.size ?? 0,
@@ -247,15 +253,38 @@ app.get("/api/devices", requireAdminAuth, (_req, res) => {
 
 app.patch("/api/devices/:id", requireAdminAuth, (req, res) => {
   const id = String(req.params.id);
-  const updated = updateDeviceMeta(
-    id,
-    req.body?.name,
-    req.body?.groupName
-  );
-  if (!updated) {
+  const existing = getDeviceById(id);
+  if (!existing) {
     res.status(404).json({ error: "Device not found" });
     return;
   }
+
+  let updated = updateDeviceMeta(id, req.body?.name, req.body?.groupName) || existing;
+
+  if (typeof req.body?.allowClientPassword === "boolean") {
+    const wantAllow = Boolean(req.body.allowClientPassword);
+    // Once a client has set a personal password, no Admin can revoke it without knowing that password
+    if (!wantAllow && existing.client_password_hash) {
+      const provided = String(req.body?.clientPassword || "");
+      if (!provided || !verifyPassword(provided, existing.client_password_hash)) {
+        res.status(403).json({
+          error: "เครื่องนี้ตั้งรหัสผ่านส่วนตัวไว้แล้ว ไม่สามารถปิดสิทธิ์ได้หากไม่รู้รหัสผ่านของเครื่องลูก",
+        });
+        return;
+      }
+      updateDeviceClientPasswordHash(id, "");
+    }
+    updated = updateDeviceAllowClientPassword(id, wantAllow) || updated;
+    const conn = onlineAgents.get(id);
+    if (conn) {
+      sendJson(conn.ws, {
+        type: "policy_update",
+        allowClientPassword: Boolean(updated.allow_client_password),
+        hasClientPassword: Boolean(updated.client_password_hash),
+      });
+    }
+  }
+
   const enriched = enrichDevice(updated);
   broadcastToAdmins({ type: "device_updated", device: enriched });
   res.json({ device: enriched });
@@ -530,6 +559,11 @@ function handleAgentConnection(ws: WebSocket, deviceId: string, remoteAddr: stri
   const device = getDeviceById(deviceId);
   if (device) {
     broadcastToAdmins({ type: "device_updated", device: enrichDevice(device) });
+    sendJson(ws, {
+      type: "policy_update",
+      allowClientPassword: Boolean(device.allow_client_password),
+      hasClientPassword: Boolean(device.client_password_hash),
+    });
   }
 
   // If admins were already subscribed to this device, resume streaming automatically
@@ -577,6 +611,36 @@ function handleAgentConnection(ws: WebSocket, deviceId: string, remoteAddr: stri
         );
         if (updated) {
           broadcastToAdmins({ type: "deploy_status", deployment: updated });
+        }
+      } else if (msg.type === "set_client_password") {
+        const dev = getDeviceById(deviceId);
+        if (!dev || !dev.allow_client_password) return;
+        const newPwd = String(msg.password || "").trim();
+        const nextHash = newPwd ? hashPassword(newPwd) : "";
+        const updated = updateDeviceClientPasswordHash(deviceId, nextHash);
+        if (updated) {
+          sendJson(ws, {
+            type: "policy_update",
+            allowClientPassword: Boolean(updated.allow_client_password),
+            hasClientPassword: Boolean(updated.client_password_hash),
+          });
+          broadcastToAdmins({
+            type: "device_updated",
+            device: enrichDevice(updated),
+          });
+          // If client just set a password, kick active viewers so they must enter the password
+          if (nextHash && agentConn.viewers.size > 0) {
+            for (const viewer of Array.from(agentConn.viewers)) {
+              viewer.subscribedDeviceId = null;
+              agentConn.viewers.delete(viewer);
+              sendJson(viewer.ws, {
+                type: "device_password_required",
+                deviceId,
+                error: "เครื่องลูกได้ตั้งรหัสผ่านป้องกันแล้ว กรุณากรอกรหัสผ่านของเครื่องลูก",
+              });
+            }
+            sendJson(ws, { type: "stop_stream" });
+          }
         }
       } else if (msg.type === "profile_update") {
         const updated = updateDeviceEmployee(
@@ -638,13 +702,25 @@ function handleAdminConnection(ws: WebSocket) {
 
       if (msg.type === "subscribe" && typeof msg.deviceId === "string") {
         unsubscribeAdmin(admin);
+        const devRow = getDeviceById(msg.deviceId);
+        if (devRow && devRow.allow_client_password && devRow.client_password_hash) {
+          const provided = String(msg.devicePassword || "");
+          if (!provided || !verifyPassword(provided, devRow.client_password_hash)) {
+            sendJson(ws, {
+              type: "device_password_required",
+              deviceId: msg.deviceId,
+              error: provided ? "รหัสผ่านเครื่องลูกไม่ถูกต้อง" : "",
+            });
+            return;
+          }
+        }
         admin.subscribedDeviceId = msg.deviceId;
         const agent = onlineAgents.get(msg.deviceId);
         if (agent) {
           const quality: QualityMode =
             msg.quality === "high" || msg.quality === "low_bandwidth"
               ? msg.quality
-              : "balanced";
+              : agent.quality || "balanced";
           agent.quality = quality;
           agent.viewers.add(admin);
           sendJson(agent.ws, { type: "start_stream", quality });
@@ -686,11 +762,13 @@ function handleAdminConnection(ws: WebSocket) {
           quality,
         });
       } else if (msg.type === "input" && typeof msg.deviceId === "string" && msg.event) {
+        if (admin.subscribedDeviceId !== msg.deviceId) return;
         const agent = onlineAgents.get(msg.deviceId);
         if (agent) {
           sendJson(agent.ws, msg.event);
         }
       } else if (msg.type === "rtc_signal" && typeof msg.deviceId === "string" && msg.signal) {
+        if (admin.subscribedDeviceId !== msg.deviceId) return;
         const agent = onlineAgents.get(msg.deviceId);
         if (agent) {
           sendJson(agent.ws, { type: "rtc_signal", signal: msg.signal });

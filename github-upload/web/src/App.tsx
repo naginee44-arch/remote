@@ -26,6 +26,7 @@ import type { ChatMessage, Deployment, Device } from "./types";
 import { LoginView } from "./components/LoginView";
 import { RemoteSessionView } from "./components/RemoteSessionView";
 import { BulkDeployModal } from "./components/BulkDeployModal";
+import departments from "./departments.json";
 
 export default function App() {
   const [booting, setBooting] = useState(true);
@@ -51,6 +52,8 @@ export default function App() {
   const [editingDevice, setEditingDevice] = useState<Device | null>(null);
   const [editName, setEditName] = useState("");
   const [editGroup, setEditGroup] = useState("");
+  const [editAllowClientPwd, setEditAllowClientPwd] = useState(false);
+  const [editError, setEditError] = useState("");
 
   const [wsState, setWsState] = useState<"connecting" | "open" | "closed">(
     "closed"
@@ -59,6 +62,9 @@ export default function App() {
   const frameHandlerRef = useRef<((buf: ArrayBuffer) => void) | null>(null);
   const rtcHandlerRef = useRef<
     ((deviceId: string, signal: Record<string, unknown>) => void) | null
+  >(null);
+  const pwdReqHandlerRef = useRef<
+    ((deviceId: string, error: string) => void) | null
   >(null);
 
   const registerFrameHandler = useCallback(
@@ -73,6 +79,13 @@ export default function App() {
       fn: ((deviceId: string, signal: Record<string, unknown>) => void) | null
     ) => {
       rtcHandlerRef.current = fn;
+    },
+    []
+  );
+
+  const registerPasswordRequiredHandler = useCallback(
+    (fn: ((deviceId: string, error: string) => void) | null) => {
+      pwdReqHandlerRef.current = fn;
     },
     []
   );
@@ -154,6 +167,8 @@ export default function App() {
             });
           } else if (msg.type === "rtc_signal" && msg.deviceId && msg.signal) {
             rtcHandlerRef.current?.(msg.deviceId, msg.signal);
+          } else if (msg.type === "device_password_required" && msg.deviceId) {
+            pwdReqHandlerRef.current?.(msg.deviceId, String(msg.error || ""));
           } else if (msg.type === "deploy_status" && msg.deployment) {
             setDeployments((prev) => {
               const idx = prev.findIndex((d) => d.id === msg.deployment.id);
@@ -240,11 +255,20 @@ export default function App() {
 
   async function handleSaveEdit() {
     if (!editingDevice) return;
-    await apiFetch(`/api/devices/${editingDevice.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ name: editName, groupName: editGroup }),
-    });
-    setEditingDevice(null);
+    setEditError("");
+    try {
+      await apiFetch(`/api/devices/${editingDevice.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: editName,
+          groupName: editGroup,
+          allowClientPassword: editAllowClientPwd,
+        }),
+      });
+      setEditingDevice(null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : "บันทึกไม่สำเร็จ");
+    }
   }
 
   async function handleDeleteDevice(device: Device) {
@@ -290,6 +314,7 @@ export default function App() {
         onBack={() => setActiveDeviceId(null)}
         registerFrameHandler={registerFrameHandler}
         registerRTCHandler={registerRTCHandler}
+        registerPasswordRequiredHandler={registerPasswordRequiredHandler}
       />
     );
   }
@@ -468,6 +493,7 @@ export default function App() {
                         }`}
                       />
                       <h3 className="font-semibold text-base truncate">
+                        {d.hasClientPassword ? "🔒 " : d.allowClientPassword ? "🔓 " : ""}
                         {d.name}
                       </h3>
                     </div>
@@ -508,6 +534,8 @@ export default function App() {
                       setEditingDevice(d);
                       setEditName(d.name);
                       setEditGroup(d.groupName);
+                      setEditAllowClientPwd(Boolean(d.allowClientPassword));
+                      setEditError("");
                     }}
                     className="p-2 rounded-xl border border-slate-800 bg-slate-950 hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer"
                     title="แก้ไขชื่อ/กลุ่ม"
@@ -654,15 +682,41 @@ export default function App() {
               </div>
               <div>
                 <label className="block text-xs text-slate-400 mb-1">
-                  กลุ่ม / สาขา (เช่น ต่างจังหวัด, บัญชี)
+                  แผนก / สาขา (พิมพ์ค้นหาหรือเลือกจากรายการ)
                 </label>
                 <input
                   type="text"
+                  list="dept-options"
                   value={editGroup}
                   onChange={(e) => setEditGroup(e.target.value)}
+                  placeholder="พิมพ์ค้นหาแผนก..."
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-indigo-500 focus:outline-none"
                 />
+                <datalist id="dept-options">
+                  {(departments as string[]).map((dept) => (
+                    <option key={dept} value={dept} />
+                  ))}
+                </datalist>
               </div>
+              <label className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editAllowClientPwd}
+                  onChange={(e) => setEditAllowClientPwd(e.target.checked)}
+                  className="mt-0.5 accent-amber-500 w-4 h-4"
+                />
+                <span className="text-xs text-slate-200 leading-relaxed">
+                  <strong className="text-amber-300 block">
+                    ปลดสิทธิ์ให้เครื่องลูกตั้งรหัสผ่านป้องกันเอง
+                  </strong>
+                  เมื่อเปิดแล้ว เครื่องลูกจะตั้งรหัสผ่านส่วนตัวได้ และแอดมินทุกคนจะเข้าไม่ได้หากไม่รู้รหัสนี้
+                </span>
+              </label>
+              {editError && (
+                <div className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
+                  {editError}
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
