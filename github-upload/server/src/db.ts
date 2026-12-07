@@ -30,6 +30,7 @@ db.exec(`
     quality TEXT NOT NULL DEFAULT 'balanced',
     allow_client_password INTEGER NOT NULL DEFAULT 0,
     client_password_hash TEXT NOT NULL DEFAULT '',
+    short_id TEXT NOT NULL DEFAULT '',
     device_token TEXT UNIQUE NOT NULL,
     created_at TEXT NOT NULL,
     last_seen TEXT NOT NULL
@@ -73,6 +74,7 @@ for (const col of [
   "ALTER TABLE devices ADD COLUMN quality TEXT NOT NULL DEFAULT 'balanced'",
   "ALTER TABLE devices ADD COLUMN allow_client_password INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE devices ADD COLUMN client_password_hash TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE devices ADD COLUMN short_id TEXT NOT NULL DEFAULT ''",
 ]) {
   try {
     db.exec(col);
@@ -122,6 +124,7 @@ export interface DeviceRow {
   quality: string;
   allow_client_password: number;
   client_password_hash: string;
+  short_id: string;
   device_token: string;
   created_at: string;
   last_seen: string;
@@ -159,6 +162,29 @@ export function getDeviceByHostname(hostname: string): DeviceRow | undefined {
     .get(hostname) as DeviceRow | undefined;
 }
 
+export function getDeviceByShortId(shortId: string): DeviceRow | undefined {
+  const clean = shortId.replace(/\D/g, "");
+  if (!clean) return undefined;
+  return db
+    .prepare("SELECT * FROM devices WHERE short_id = ? LIMIT 1")
+    .get(clean) as DeviceRow | undefined;
+}
+
+export function generateUniqueShortId(): string {
+  for (let i = 0; i < 20; i++) {
+    const num = String(100000000 + crypto.randomInt(900000000));
+    if (!getDeviceByShortId(num)) return num;
+  }
+  return String(100000000 + crypto.randomInt(900000000));
+}
+
+export function ensureDeviceShortId(device: DeviceRow): DeviceRow {
+  if (device.short_id && device.short_id.length === 9) return device;
+  const sid = generateUniqueShortId();
+  db.prepare("UPDATE devices SET short_id = ? WHERE id = ?").run(sid, device.id);
+  return getDeviceById(device.id)!;
+}
+
 export function createDevice(params: {
   hostname: string;
   osInfo: string;
@@ -168,6 +194,7 @@ export function createDevice(params: {
   employeeCode?: string;
 }): DeviceRow {
   const id = crypto.randomUUID();
+  const shortId = generateUniqueShortId();
   const deviceToken = crypto.randomBytes(32).toString("hex");
   const now = new Date().toISOString();
   const groupName = params.groupName?.trim() || "ทั่วไป";
@@ -178,8 +205,8 @@ export function createDevice(params: {
     : params.hostname;
 
   db.prepare(
-    `INSERT INTO devices (id, name, hostname, employee_name, employee_code, group_name, os_info, ip_address, device_token, created_at, last_seen)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO devices (id, name, hostname, employee_name, employee_code, group_name, os_info, ip_address, short_id, device_token, created_at, last_seen)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     displayName,
@@ -189,6 +216,7 @@ export function createDevice(params: {
     groupName,
     params.osInfo,
     params.ipAddress,
+    shortId,
     deviceToken,
     now,
     now

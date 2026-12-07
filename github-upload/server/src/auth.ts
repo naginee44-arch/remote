@@ -38,6 +38,28 @@ export function signAdminToken(): string {
   return jwt.sign({ role: "admin" }, jwtSecret, { expiresIn: "7d" });
 }
 
+export function signPeerToken(deviceId: string): string {
+  return jwt.sign({ role: "peer", deviceId }, jwtSecret, { expiresIn: "12h" });
+}
+
+export function verifyViewerToken(
+  token: string
+): { role: "admin" } | { role: "peer"; deviceId: string } | null {
+  try {
+    const decoded = jwt.verify(token, jwtSecret) as {
+      role?: string;
+      deviceId?: string;
+    };
+    if (decoded?.role === "admin") return { role: "admin" };
+    if (decoded?.role === "peer" && decoded.deviceId) {
+      return { role: "peer", deviceId: decoded.deviceId };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function verifyAdminToken(token: string): boolean {
   try {
     const decoded = jwt.verify(token, jwtSecret) as { role?: string };

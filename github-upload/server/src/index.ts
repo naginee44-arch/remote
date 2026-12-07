@@ -16,9 +16,11 @@ import {
   deleteDevice,
   deletePackage,
   ensureDefaults,
+  ensureDeviceShortId,
   getChatMessages,
   getDeviceByHostname,
   getDeviceById,
+  getDeviceByShortId,
   getDeviceByToken,
   getPackageById,
   getSetting,
@@ -40,9 +42,11 @@ import {
   requireAdminAuth,
   setAdminPassword,
   signAdminToken,
+  signPeerToken,
   verifyAdminPassword,
   verifyAdminToken,
   verifyPassword,
+  verifyViewerToken,
 } from "./auth.js";
 
 ensureDefaults();
@@ -64,12 +68,17 @@ interface AgentConnection {
   screenWidth: number;
   screenHeight: number;
   displayCount: number;
+  tempPassword: string;
+  unattendedEnabled: boolean;
+  unattendedPassword: string;
+  acceptConnections: boolean;
   viewers: Set<AdminConnection>;
 }
 
 interface AdminConnection {
   ws: WebSocket;
   subscribedDeviceId: string | null;
+  scopedDeviceId: string | null; // non-null for peer-to-peer viewer (9-digit ID)
 }
 
 const onlineAgents = new Map<string, AgentConnection>();
@@ -78,6 +87,7 @@ const connectedAdmins = new Set<AdminConnection>();
 function broadcastToAdmins(payload: object): void {
   const data = JSON.stringify(payload);
   for (const admin of connectedAdmins) {
+    if (admin.scopedDeviceId) continue; // peer viewers never receive global admin broadcasts
     if (admin.ws.readyState === WebSocket.OPEN) {
       admin.ws.send(data);
     }
@@ -91,22 +101,24 @@ function sendJson(ws: WebSocket, payload: object): void {
 }
 
 function enrichDevice(device: ReturnType<typeof listDevices>[number]) {
-  const conn = onlineAgents.get(device.id);
+  const ensured = ensureDeviceShortId(device);
+  const conn = onlineAgents.get(ensured.id);
   return {
-    id: device.id,
-    name: device.name,
-    hostname: device.hostname,
-    employeeName: device.employee_name || "",
-    employeeCode: device.employee_code || "",
-    groupName: device.group_name,
-    osInfo: device.os_info,
-    ipAddress: device.ip_address,
-    createdAt: device.created_at,
-    lastSeen: device.last_seen,
+    id: ensured.id,
+    shortId: ensured.short_id,
+    name: ensured.name,
+    hostname: ensured.hostname,
+    employeeName: ensured.employee_name || "",
+    employeeCode: ensured.employee_code || "",
+    groupName: ensured.group_name,
+    osInfo: ensured.os_info,
+    ipAddress: ensured.ip_address,
+    createdAt: ensured.created_at,
+    lastSeen: ensured.last_seen,
     online: Boolean(conn),
-    quality: (conn?.quality ?? device.quality ?? "balanced") as QualityMode,
-    allowClientPassword: Boolean(device.allow_client_password),
-    hasClientPassword: Boolean(device.client_password_hash),
+    quality: (conn?.quality ?? ensured.quality ?? "balanced") as QualityMode,
+    allowClientPassword: Boolean(ensured.allow_client_password),
+    hasClientPassword: Boolean(ensured.client_password_hash),
     screenWidth: conn?.screenWidth ?? 0,
     screenHeight: conn?.screenHeight ?? 0,
     displayCount: conn?.displayCount ?? 1,
@@ -214,10 +226,56 @@ app.post("/api/agent/auto-register", (req, res) => {
     device = getDeviceById(device.id)!;
   }
 
+  device = ensureDeviceShortId(device);
   broadcastToAdmins({ type: "device_updated", device: enrichDevice(device) });
   res.json({
     deviceId: device.id,
+    shortId: device.short_id,
     deviceToken: device.device_token,
+  });
+});
+
+// Peer-to-peer Relay Connect using 9-digit External ID + Temp or Unattended Password
+app.post("/api/peer/connect", (req, res) => {
+  const targetId = String(req.body?.targetId || "").replace(/\D/g, "");
+  const password = String(req.body?.password || "").trim();
+  if (!targetId) {
+    res.status(400).json({ error: "กรุณากรอก ID 9 หลักของเครื่องปลายทาง" });
+    return;
+  }
+  const device = getDeviceByShortId(targetId);
+  if (!device) {
+    res.status(404).json({ error: "ไม่พบ ID นี้ในระบบ" });
+    return;
+  }
+  const conn = onlineAgents.get(device.id);
+  if (!conn) {
+    res.status(400).json({ error: "เครื่องปลายทางไม่ได้ออนไลน์อยู่" });
+    return;
+  }
+  if (!conn.acceptConnections) {
+    res.status(403).json({ error: "เครื่องปลายทางปิดรับการเชื่อมต่ออยู่" });
+    return;
+  }
+  const matchesTemp =
+    conn.tempPassword !== "" && password === conn.tempPassword;
+  const matchesUnattended =
+    conn.unattendedEnabled &&
+    conn.unattendedPassword !== "" &&
+    password === conn.unattendedPassword;
+  if (!matchesTemp && !matchesUnattended) {
+    res.status(401).json({ error: "รหัสผ่านไม่ถูกต้อง" });
+    return;
+  }
+
+  const token = signPeerToken(device.id);
+  res.json({
+    ok: true,
+    token,
+    deviceId: device.id,
+    shortId: device.short_id,
+    name: device.name,
+    displayCount: conn.displayCount,
   });
 });
 
@@ -518,13 +576,17 @@ server.on("upgrade", (request, socket, head) => {
   }
 
   if (pathname === "/ws/admin") {
-    if (!verifyAdminToken(token)) {
+    const viewer = verifyViewerToken(token);
+    if (!viewer) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
       return;
     }
     wss.handleUpgrade(request, socket, head, (ws) => {
-      handleAdminConnection(ws);
+      handleAdminConnection(
+        ws,
+        viewer.role === "peer" ? viewer.deviceId : null
+      );
     });
     return;
   }
@@ -553,6 +615,10 @@ function handleAgentConnection(ws: WebSocket, deviceId: string, remoteAddr: stri
     screenWidth: 0,
     screenHeight: 0,
     displayCount: 1,
+    tempPassword: "",
+    unattendedEnabled: false,
+    unattendedPassword: "",
+    acceptConnections: true,
     viewers: existing ? existing.viewers : new Set(),
   };
 
@@ -561,11 +627,13 @@ function handleAgentConnection(ws: WebSocket, deviceId: string, remoteAddr: stri
 
   const device = getDeviceById(deviceId);
   if (device) {
-    broadcastToAdmins({ type: "device_updated", device: enrichDevice(device) });
+    const ensured = ensureDeviceShortId(device);
+    broadcastToAdmins({ type: "device_updated", device: enrichDevice(ensured) });
     sendJson(ws, {
       type: "policy_update",
-      allowClientPassword: Boolean(device.allow_client_password),
-      hasClientPassword: Boolean(device.client_password_hash),
+      shortId: ensured.short_id,
+      allowClientPassword: Boolean(ensured.allow_client_password),
+      hasClientPassword: Boolean(ensured.client_password_hash),
     });
   }
 
@@ -617,6 +685,19 @@ function handleAgentConnection(ws: WebSocket, deviceId: string, remoteAddr: stri
         );
         if (updated) {
           broadcastToAdmins({ type: "deploy_status", deployment: updated });
+        }
+      } else if (msg.type === "auth_sync") {
+        if (typeof msg.tempPassword === "string") {
+          agentConn.tempPassword = msg.tempPassword;
+        }
+        if (typeof msg.unattendedEnabled === "boolean") {
+          agentConn.unattendedEnabled = msg.unattendedEnabled;
+        }
+        if (typeof msg.unattendedPassword === "string") {
+          agentConn.unattendedPassword = msg.unattendedPassword;
+        }
+        if (typeof msg.acceptConnections === "boolean") {
+          agentConn.acceptConnections = msg.acceptConnections;
         }
       } else if (msg.type === "set_client_password") {
         const dev = getDeviceById(deviceId);
@@ -694,10 +775,11 @@ function unsubscribeAdmin(admin: AdminConnection) {
   admin.subscribedDeviceId = null;
 }
 
-function handleAdminConnection(ws: WebSocket) {
+function handleAdminConnection(ws: WebSocket, scopedDeviceId: string | null = null) {
   const admin: AdminConnection = {
     ws,
     subscribedDeviceId: null,
+    scopedDeviceId,
   };
   connectedAdmins.add(admin);
 
@@ -707,9 +789,14 @@ function handleAdminConnection(ws: WebSocket) {
       const msg = JSON.parse(data.toString());
 
       if (msg.type === "subscribe" && typeof msg.deviceId === "string") {
+        if (admin.scopedDeviceId && admin.scopedDeviceId !== msg.deviceId) {
+          sendJson(ws, { type: "error", error: "Forbidden" });
+          return;
+        }
         unsubscribeAdmin(admin);
         const devRow = getDeviceById(msg.deviceId);
-        if (devRow && devRow.allow_client_password && devRow.client_password_hash) {
+        // Peer viewers already authenticated via /api/peer/connect with target's temp/unattended password
+        if (!admin.scopedDeviceId && devRow && devRow.allow_client_password && devRow.client_password_hash) {
           const provided = String(msg.devicePassword || "");
           if (!provided || !verifyPassword(provided, devRow.client_password_hash)) {
             sendJson(ws, {
