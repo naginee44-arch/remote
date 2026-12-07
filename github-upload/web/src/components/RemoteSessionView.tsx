@@ -196,31 +196,29 @@ export function RemoteSessionView({
       pendingBuf = null;
       decoding = true;
 
-      const blob = new Blob([buf.slice(1)], { type: "image/jpeg" });
+      const blob = new Blob([new Uint8Array(buf, 1)], { type: "image/jpeg" });
       createImageBitmap(blob)
         .then((bitmap) => {
           if (unmounted) {
             bitmap.close();
             return;
           }
-          requestAnimationFrame(() => {
-            const canvas = canvasRef.current;
-            if (canvas) {
-              if (
-                canvas.width !== bitmap.width ||
-                canvas.height !== bitmap.height
-              ) {
-                canvas.width = bitmap.width;
-                canvas.height = bitmap.height;
-                setFrameRes({ w: bitmap.width, h: bitmap.height });
-              }
-              const ctx = canvas.getContext("2d");
-              ctx?.drawImage(bitmap, 0, 0);
+          const canvas = canvasRef.current;
+          if (canvas) {
+            if (
+              canvas.width !== bitmap.width ||
+              canvas.height !== bitmap.height
+            ) {
+              canvas.width = bitmap.width;
+              canvas.height = bitmap.height;
+              setFrameRes({ w: bitmap.width, h: bitmap.height });
             }
-            bitmap.close();
-            decoding = false;
-            if (pendingBuf) processNext();
-          });
+            const ctx = canvas.getContext("2d", { alpha: false });
+            ctx?.drawImage(bitmap, 0, 0);
+          }
+          bitmap.close();
+          decoding = false;
+          if (pendingBuf) processNext();
         })
         .catch(() => {
           decoding = false;

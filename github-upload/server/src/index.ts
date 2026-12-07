@@ -237,7 +237,7 @@ app.post("/api/agent/auto-register", (req, res) => {
 
 // Peer-to-peer Relay Connect using 9-digit External ID + Temp or Unattended Password
 app.post("/api/peer/connect", (req, res) => {
-  const targetId = String(req.body?.targetId || "").replace(/\D/g, "");
+  const targetId = String(req.body?.targetId || req.body?.shortId || "").replace(/\D/g, "");
   const password = String(req.body?.password || "").trim();
   if (!targetId) {
     res.status(400).json({ error: "กรุณากรอก ID 9 หลักของเครื่องปลายทาง" });
@@ -258,7 +258,8 @@ app.post("/api/peer/connect", (req, res) => {
     return;
   }
   const matchesTemp =
-    conn.tempPassword !== "" && password === conn.tempPassword;
+    conn.tempPassword !== "" &&
+    password.toUpperCase() === conn.tempPassword.toUpperCase();
   const matchesUnattended =
     conn.unattendedEnabled &&
     conn.unattendedPassword !== "" &&
@@ -555,9 +556,12 @@ if (fs.existsSync(webDistDir)) {
 // --- HTTP + WebSocket Server ---
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
 
 server.on("upgrade", (request, socket, head) => {
+  if ("setNoDelay" in socket && typeof socket.setNoDelay === "function") {
+    socket.setNoDelay(true);
+  }
   const url = new URL(request.url || "/", `http://${request.headers.host}`);
   const pathname = url.pathname;
   const token = url.searchParams.get("token") || "";
@@ -649,9 +653,9 @@ function handleAgentConnection(ws: WebSocket, deviceId: string, remoteAddr: stri
       for (const viewer of agentConn.viewers) {
         if (
           viewer.ws.readyState === WebSocket.OPEN &&
-          viewer.ws.bufferedAmount < 180 * 1024
+          viewer.ws.bufferedAmount < 120 * 1024
         ) {
-          viewer.ws.send(data, { binary: true });
+          viewer.ws.send(data, { binary: true, compress: false });
         }
       }
       return;
